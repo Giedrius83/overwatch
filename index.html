@@ -88,6 +88,7 @@ td,th{border-bottom:1px solid #2a3348;padding:6px 8px;font-size:13px;text-align:
 <div class="tabs">
   <button data-p="alerts" class="on">Alerts</button>
   <button data-p="status">Swarm</button>
+  <button data-p="gs">Gold/Silver</button>
   <button data-p="news">News</button>
   <button data-p="pred">Predictions</button>
   <button data-p="market">Market</button>
@@ -172,6 +173,23 @@ td,th{border-bottom:1px solid #2a3348;padding:6px 8px;font-size:13px;text-align:
   </table>
   <h2>Status feed</h2>
   <div class="feed" id="f-ft"><div class="small">Set the Freqtrade topic in Setup.</div></div>
+</div>
+
+<!-- GOLD/SILVER SWARM (PAPER) -->
+<div class="pane" id="gs">
+  <h1>Gold/Silver Swarm (PAPER)</h1>
+  <div class="hdr-sub">XAU + XAG paper swarm on the PC. Info only, no trade buttons.</div>
+  <div id="gs-banner" class="paper-banner">Waiting for swarm status from ntfy…</div>
+  <div class="bots" id="gs-cards" style="grid-template-columns:repeat(auto-fill,minmax(120px,1fr))"></div>
+  <h2>Positions</h2>
+  <table>
+    <thead><tr><th>Sym</th><th>Qty</th><th>Avg</th><th>Mark</th><th>uPnL USD</th></tr></thead>
+    <tbody id="gs-pos"><tr><td colspan="5" class="small">No open positions.</td></tr></tbody>
+  </table>
+  <h2>Signals</h2>
+  <div class="small" id="gs-sig">—</div>
+  <h2>Alerts (kill-switch / errors / tests)</h2>
+  <div class="feed" id="f-gs"><div class="small">No alerts yet.</div></div>
 </div>
 
 <!-- SETUP -->
@@ -500,6 +518,36 @@ feed(localStorage.getItem(K.s),document.getElementById('f-status'),'status');
 feed(localStorage.getItem(K.n),document.getElementById('f-news'),'news','News bot posts relevant crypto/commodity headlines here (paper).');
 feed(localStorage.getItem(K.p),document.getElementById('f-pred'),'pred','Prediction bot posts scored runs here when the ow_pred topic is set.');
 feed(((localStorage.getItem(K.f)||'').trim()==='ow_ft'?FT_DEFAULT:(localStorage.getItem(K.f)||FT_DEFAULT)),document.getElementById('f-ft'),'ft','Freqtrade topic should auto-fill; pull to refresh Freq.');
+
+/* ---- Gold/Silver swarm (PAPER) panel: reads the swarm status topic (SWARMJSON) + alert topic ---- */
+const GS_STATUS_TOPIC='giedrius-swarm-7q4k9x2m8v-goldsilver-status';
+const GS_ALERT_TOPIC='giedrius-swarm-7q4k9x2m8v-goldsilver';
+const GS_STALE_MIN=30;
+let gsLast=null;
+function gsRender(){
+  const ban=document.getElementById('gs-banner');
+  if(!gsLast){ban.style.background='#3f1d1d';ban.style.borderColor='#f87171';ban.style.color='#fca5a5';ban.textContent='No swarm status in the last 3 h — is the swarm container running on the PC?';return;}
+  const p=gsLast.p, ageMin=Math.round((Date.now()-new Date(p.updated_utc).getTime())/60000);
+  const stale=!(ageMin<=GS_STALE_MIN), paper=(p.mode==='PAPER'&&!p.live_gate_ok);
+  const bad=stale||!paper||p.kill;
+  ban.style.background=bad?'#3f1d1d':'#064e3b';ban.style.borderColor=bad?'#f87171':'#059669';ban.style.color=bad?'#fca5a5':'#6ee7b7';
+  ban.textContent=(stale?'STALE — last update '+ageMin+' min ago · ':'')+(paper?'PAPER · live blocked':'WARNING mode='+p.mode+' live_gate_ok='+p.live_gate_ok)+(p.kill?' · KILL SWITCH ON':'')+(p.paused?' · paused':'')+(stale?'':' · updated '+ageMin+' min ago');
+  const cells=[['Equity',p.equity_eur+' EUR'],['P&L',(p.pnl_eur>=0?'+':'')+p.pnl_eur+' EUR ('+p.pnl_pct+'%)'],['Drawdown',p.dd_pct+'% (max '+p.max_dd_pct+'%)'],['Fills',p.fills],['Next window',p.next_window||'—']];
+  document.getElementById('gs-cards').innerHTML=cells.map(c=>'<div class="bot"><div class="name">'+esc(c[0])+'</div><div class="role" style="min-height:0;font-size:16px;font-weight:700;color:#e6e9ef">'+esc(c[1])+'</div></div>').join('');
+  const pos=p.positions||[];
+  document.getElementById('gs-pos').innerHTML=pos.length?pos.map(x=>'<tr><td>'+esc(x.sym)+'</td><td>'+esc(x.qty)+'</td><td>'+esc(x.avg)+'</td><td>'+esc(x.mark==null?'—':x.mark)+'</td><td class="'+(x.upnl_usd>=0?'open':'closed')+'">'+esc(x.upnl_usd)+'</td></tr>').join(''):'<tr><td colspan="5" class="small">No open positions (flat XAU / XAG).</td></tr>';
+  const sg=p.signals||{};const keys=Object.keys(sg);
+  document.getElementById('gs-sig').textContent=keys.length?keys.map(k=>k+': '+JSON.stringify(sg[k])).join('  |  '):'No signals yet (first plan after the 17:10 ET daily close; trades only 15:00-17:00 Oslo).';
+}
+function gsPoll(){
+  fetch('https://ntfy.sh/'+GS_STATUS_TOPIC+'/json?poll=1&since=3h').then(r=>r.text()).then(t=>{
+    let best=null;
+    t.split('\n').forEach(l=>{try{const m=JSON.parse(l);if(m.event!=='message')return;const raw=String(m.message||'');const i=raw.indexOf('SWARMJSON:');if(i<0)return;const p=JSON.parse(raw.slice(i+10));if(!best||m.time>best.time)best={time:m.time,p:p};}catch(e){}});
+    gsLast=best;gsRender();
+  }).catch(()=>{const b=document.getElementById('gs-banner');b.textContent='Swarm feed offline (ntfy unreachable).';});
+}
+gsPoll();setInterval(gsPoll,60000);setInterval(gsRender,30000);
+feed(GS_ALERT_TOPIC,document.getElementById('f-gs'),'alerts','No alerts yet.');
 </script>
 </body>
 </html>
